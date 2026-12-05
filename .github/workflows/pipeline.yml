@@ -1,0 +1,88 @@
+name: Pipeline
+
+on:
+  push:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        id: checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+
+      - name: Validate HTML
+        run: npx --yes html-validate@11.25.0 index.html
+
+      - name: Build container
+        id: build
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        run: docker build --tag ci-cd-lab:check .
+
+      - name: Smoke test container
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          docker run --detach --rm --name ci-cd-lab --publish 127.0.0.1:8080:80 ci-cd-lab:check
+          trap 'docker stop ci-cd-lab >/dev/null' EXIT
+          curl --fail --silent --show-error --retry 10 --retry-connrefused --retry-delay 1 \
+            --output "$RUNNER_TEMP/ci-cd-index.html" http://127.0.0.1:8080/
+          set -x
+          grep -F 'data-smoke="ci-cd-lab"' "$RUNNER_TEMP/ci-cd-index.html"
+          echo OK
+
+  release:
+    needs: ci
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Set image tags
+        id: image
+        if: github.event_name == 'push'
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          {
+            echo 'tags<<EOF'
+            echo "$image:sha-$GITHUB_SHA"
+            if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+              echo "$image:latest"
+            fi
+            echo EOF
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GHCR
+        if: github.event_name == 'push'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        if: github.event_name == 'push'
+        uses: docker/build-push-action@v7
+        with:
+          push: true
+          tags: ${{ steps.image.outputs.tags }}
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+
+      - name: Report pull request result
+        if: github.event_name == 'pull_request'
+        run: echo 'Container validated by ci. Publication is triggered by a push.'
