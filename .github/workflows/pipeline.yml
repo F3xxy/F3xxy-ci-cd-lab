@@ -38,10 +38,12 @@ jobs:
       - name: Smoke test container
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
-          docker run --detach --rm --name ci-cd-lab --publish 127.0.0.1:8080:80 ci-cd-lab:check
+          docker run --detach --rm --name ci-cd-lab --publish 127.0.0.1::80 ci-cd-lab:check
           trap 'docker stop ci-cd-lab >/dev/null' EXIT
-          curl --fail --silent --show-error --retry 10 --retry-connrefused --retry-delay 1 \
-            --output "$RUNNER_TEMP/ci-cd-index.html" http://127.0.0.1:8080/
+          address=$(docker port ci-cd-lab 80/tcp)
+          curl --fail --silent --show-error --noproxy '*' \
+            --connect-timeout 2 --max-time 4 --retry 10 --retry-all-errors --retry-delay 1 \
+            --output "$RUNNER_TEMP/ci-cd-index.html" "http://$address/"
           set -x
           grep -F 'data-smoke="ci-cd-lab"' "$RUNNER_TEMP/ci-cd-index.html"
           echo OK
